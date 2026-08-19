@@ -12,6 +12,8 @@ API = "https://api.telegram.org"
 def send_message(text: str) -> None:
     if not config.TELEGRAM_BOT_TOKEN:
         raise RuntimeError("TELEGRAM_BOT_TOKEN is not set")
+    if not config.TELEGRAM_CHAT_ID:
+        raise RuntimeError("TELEGRAM_CHAT_ID is not set")
     url = f"{API}/bot{config.TELEGRAM_BOT_TOKEN}/sendMessage"
     payload = {
         "chat_id": config.TELEGRAM_CHAT_ID,
