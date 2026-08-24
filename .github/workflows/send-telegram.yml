@@ -71,14 +71,25 @@ jobs:
                   detail = e.read().decode("utf-8", errors="replace")
                   raise RuntimeError(f"chat={chat_id} HTTP {e.code}: {detail}") from e
 
+          failures = []
           for chat in chats:
-              for part in chunks(text):
-                  try:
-                      send(chat, part, "HTML")
-                  except Exception as html_err:
-                      print(f"HTML failed: {html_err}; retry plain")
-                      send(chat, part, None)
-              print(f"sent to chat ending …{chat[-4:]}")
+              try:
+                  for part in chunks(text):
+                      try:
+                          send(chat, part, "HTML")
+                      except Exception as html_err:
+                          print(f"HTML failed for …{chat[-4:]}: {html_err}; retry plain")
+                          send(chat, part, None)
+                  print(f"OK sent to chat ending …{chat[-4:]}")
+              except Exception as err:
+                  print(f"FAIL chat ending …{chat[-4:]}: {err}")
+                  failures.append(str(err))
 
+          if failures:
+              sys.exit(
+                  "Some chats failed. Typical fix: open the tender bot in Telegram "
+                  "and press /start from each recipient, then check TELEGRAM_CHAT_ID / "
+                  "TELEGRAM_CHAT_ID1 match that bot's chats.\n" + "\n".join(failures)
+              )
           print("OK: sent to both chats")
           PY
