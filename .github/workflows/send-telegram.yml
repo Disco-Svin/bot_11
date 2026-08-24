@@ -1,0 +1,84 @@
+name: Send tender digest to Telegram
+
+on:
+  push:
+    paths:
+      - 'reports/outbox.md'
+  workflow_dispatch:
+
+jobs:
+  send:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Send outbox to both chats
+        env:
+          TENDER_TELEGRAM_BOT_TOKEN: ${{ secrets.TENDER_TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_CHAT_ID1: ${{ secrets.TELEGRAM_CHAT_ID1 }}
+        run: |
+          set -euo pipefail
+
+          : "${TENDER_TELEGRAM_BOT_TOKEN:?missing TENDER_TELEGRAM_BOT_TOKEN}"
+          : "${TELEGRAM_CHAT_ID:?missing TELEGRAM_CHAT_ID}"
+          : "${TELEGRAM_CHAT_ID1:?missing TELEGRAM_CHAT_ID1}"
+
+          TEXT_FILE=reports/outbox.md
+          test -f "$TEXT_FILE"
+
+          # Drop BOM; skip empty / placeholder-only files
+          TEXT=$(sed '1s/^\xEF\xBB\xBF//' "$TEXT_FILE" | sed '/^[[:space:]]*$/d')
+          if [ -z "$TEXT" ] || [ "$TEXT" = "<!-- empty -->" ]; then
+            echo "outbox empty — skip"
+            exit 0
+          fi
+
+          send_chunk() {
+            local chat_id="$1"
+            local chunk="$2"
+            local tmp
+            tmp=$(mktemp)
+            printf '%s' "$chunk" > "$tmp"
+            if ! curl -sS -f -X POST \
+              "https://api.telegram.org/bot${TENDER_TELEGRAM_BOT_TOKEN}/sendMessage" \
+              --data-urlencode "chat_id=${chat_id}" \
+              --data-urlencode "text@${tmp}" \
+              --data-urlencode "parse_mode=HTML" \
+              --data-urlencode "disable_web_page_preview=true" \
+              -o /tmp/tg_resp.json; then
+              echo "HTML failed for ${chat_id}, plain text retry"
+              curl -sS -f -X POST \
+                "https://api.telegram.org/bot${TENDER_TELEGRAM_BOT_TOKEN}/sendMessage" \
+                --data-urlencode "chat_id=${chat_id}" \
+                --data-urlencode "text@${tmp}" \
+                --data-urlencode "disable_web_page_preview=true" \
+                -o /tmp/tg_resp.json
+            fi
+            rm -f "$tmp"
+          }
+
+          send_to_chat() {
+            local chat_id="$1"
+            local remaining="$TEXT"
+            while [ -n "$remaining" ]; do
+              if [ "${#remaining}" -le 3500 ]; then
+                send_chunk "$chat_id" "$remaining"
+                break
+              fi
+              local prefix="${remaining:0:3500}"
+              local cut=3500
+              if [[ "$prefix" == *$'\n'* ]]; then
+                local trimmed="${prefix%$'\n'*}"
+                if [ "${#trimmed}" -ge 500 ]; then
+                  cut=$((${#trimmed} + 1))
+                fi
+              fi
+              send_chunk "$chat_id" "${remaining:0:cut}"
+              remaining="${remaining:cut}"
+            done
+          }
+
+          send_to_chat "$TELEGRAM_CHAT_ID"
+          send_to_chat "$TELEGRAM_CHAT_ID1"
+          echo "OK: sent to both chats"
