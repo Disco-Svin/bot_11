@@ -18,67 +18,67 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           TELEGRAM_CHAT_ID1: ${{ secrets.TELEGRAM_CHAT_ID1 }}
         run: |
-          set -euo pipefail
+          python3 <<'PY'
+          import json, os, sys, urllib.error, urllib.request
 
-          : "${TENDER_TELEGRAM_BOT_TOKEN:?missing TENDER_TELEGRAM_BOT_TOKEN}"
-          : "${TELEGRAM_CHAT_ID:?missing TELEGRAM_CHAT_ID}"
-          : "${TELEGRAM_CHAT_ID1:?missing TELEGRAM_CHAT_ID1}"
+          token = os.environ.get("TENDER_TELEGRAM_BOT_TOKEN", "").strip()
+          chats = [
+              os.environ.get("TELEGRAM_CHAT_ID", "").strip(),
+              os.environ.get("TELEGRAM_CHAT_ID1", "").strip(),
+          ]
+          if not token:
+              sys.exit("missing TENDER_TELEGRAM_BOT_TOKEN")
+          if not all(chats):
+              sys.exit("missing TELEGRAM_CHAT_ID or TELEGRAM_CHAT_ID1")
 
-          TEXT_FILE=reports/outbox.md
-          test -f "$TEXT_FILE"
+          path = "reports/outbox.md"
+          with open(path, "r", encoding="utf-8-sig") as f:
+              text = f.read().strip()
+          if not text or text == "<!-- empty -->":
+              print("outbox empty — skip")
+              raise SystemExit(0)
 
-          # Drop BOM; skip empty / placeholder-only files
-          TEXT=$(sed '1s/^\xEF\xBB\xBF//' "$TEXT_FILE" | sed '/^[[:space:]]*$/d')
-          if [ -z "$TEXT" ] || [ "$TEXT" = "<!-- empty -->" ]; then
-            echo "outbox empty — skip"
-            exit 0
-          fi
+          def chunks(s, limit=3500):
+              while s:
+                  if len(s) <= limit:
+                      yield s
+                      break
+                  cut = s.rfind("\n", 0, limit)
+                  if cut < 500:
+                      cut = limit
+                  yield s[:cut]
+                  s = s[cut:].lstrip("\n")
 
-          send_chunk() {
-            local chat_id="$1"
-            local chunk="$2"
-            local tmp
-            tmp=$(mktemp)
-            printf '%s' "$chunk" > "$tmp"
-            if ! curl -sS -f -X POST \
-              "https://api.telegram.org/bot${TENDER_TELEGRAM_BOT_TOKEN}/sendMessage" \
-              --data-urlencode "chat_id=${chat_id}" \
-              --data-urlencode "text@${tmp}" \
-              --data-urlencode "parse_mode=HTML" \
-              --data-urlencode "disable_web_page_preview=true" \
-              -o /tmp/tg_resp.json; then
-              echo "HTML failed for ${chat_id}, plain text retry"
-              curl -sS -f -X POST \
-                "https://api.telegram.org/bot${TENDER_TELEGRAM_BOT_TOKEN}/sendMessage" \
-                --data-urlencode "chat_id=${chat_id}" \
-                --data-urlencode "text@${tmp}" \
-                --data-urlencode "disable_web_page_preview=true" \
-                -o /tmp/tg_resp.json
-            fi
-            rm -f "$tmp"
-          }
+          def send(chat_id: str, body: str, parse_mode: str | None):
+              payload = {
+                  "chat_id": chat_id,
+                  "text": body,
+                  "disable_web_page_preview": True,
+              }
+              if parse_mode:
+                  payload["parse_mode"] = parse_mode
+              data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+              req = urllib.request.Request(
+                  f"https://api.telegram.org/bot{token}/sendMessage",
+                  data=data,
+                  headers={"Content-Type": "application/json"},
+                  method="POST",
+              )
+              try:
+                  with urllib.request.urlopen(req, timeout=30) as resp:
+                      return json.load(resp)
+              except urllib.error.HTTPError as e:
+                  detail = e.read().decode("utf-8", errors="replace")
+                  raise RuntimeError(f"chat={chat_id} HTTP {e.code}: {detail}") from e
 
-          send_to_chat() {
-            local chat_id="$1"
-            local remaining="$TEXT"
-            while [ -n "$remaining" ]; do
-              if [ "${#remaining}" -le 3500 ]; then
-                send_chunk "$chat_id" "$remaining"
-                break
-              fi
-              local prefix="${remaining:0:3500}"
-              local cut=3500
-              if [[ "$prefix" == *$'\n'* ]]; then
-                local trimmed="${prefix%$'\n'*}"
-                if [ "${#trimmed}" -ge 500 ]; then
-                  cut=$((${#trimmed} + 1))
-                fi
-              fi
-              send_chunk "$chat_id" "${remaining:0:cut}"
-              remaining="${remaining:cut}"
-            done
-          }
+          for chat in chats:
+              for part in chunks(text):
+                  try:
+                      send(chat, part, "HTML")
+                  except Exception as html_err:
+                      print(f"HTML failed: {html_err}; retry plain")
+                      send(chat, part, None)
+              print(f"sent to chat ending …{chat[-4:]}")
 
-          send_to_chat "$TELEGRAM_CHAT_ID"
-          send_to_chat "$TELEGRAM_CHAT_ID1"
-          echo "OK: sent to both chats"
+          print("OK: sent to both chats")
+          PY
